@@ -1,5 +1,6 @@
 .xref:index.adoc[Anypoint MQ]
 * xref:index.adoc[Overview]
+** xref:mq-concept-delivery-acknowledgement.adoc[Understanding Message Delivery and Acknowledgement]
 ** xref:mq-glossary.adoc[Glossary]
 ** xref:mq-faq.adoc[]
 * xref:mq-release-notes.adoc[Release Notes]

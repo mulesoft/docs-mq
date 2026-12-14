@@ -1,0 +1,174 @@
+= Understanding Message Delivery and Acknowledgement in Anypoint MQ
+
+Anypoint MQ uses two independent redelivery mechanisms to handle message delivery and ensure reliable processing. Understanding how these mechanisms work and interact helps you troubleshoot issues like unexpected message redeliveries, duplicate processing, and lock expiration errors.
+
+== The Two Redelivery Mechanisms
+
+Anypoint MQ manages message delivery reliability through two distinct mechanisms that operate at different levels:
+
+* *Queue-level mechanism*: "Delivery attempts before reroute"
++
+Counts failed delivery attempts at the queue level and reroutes messages to a Dead Letter Queue (DLQ) after a configured number of attempts.
+
+* *Message-level mechanism*: "Message Lock TTL"
++
+Provides a server-side lock (lease) for each message during processing. If the message is not acknowledged within this window, the lock expires, resulting in a failed delivery attempt.
+
+Both mechanisms work independently but interact to control overall message delivery behavior.
+
+== Queue-Level Redelivery: Delivery Attempts Before Reroute
+
+When you xref:mq-queues.adoc#assign-a-dlq-to-a-queue[assign a Dead Letter Queue to a source queue], you configure *Delivery attempts before reroute*. This setting specifies how many times Anypoint MQ attempts to deliver a message before rerouting it to the DLQ.
+
+=== How It Works
+
+. A consumer receives a message from the queue.
+. If the consumer fails to acknowledge the message within the overall xref:mq-queues.adoc#create-queue[acknowledgment timeout] (default 30 minutes), the message is considered undelivered.
+. Anypoint MQ makes the message available again for delivery by another consumer.
+. Each failed delivery attempt increments a counter for that message.
+. After the configured number of failed attempts (default 10), Anypoint MQ automatically reroutes the message to the DLQ.
+
+=== Configuration
+
+The *Delivery attempts before reroute* setting:
+
+* Ranges from 1 to 1000 attempts
+* Defaults to 10 attempts if not specified
+* Is configured when xref:mq-queues.adoc#assign-a-dlq-to-a-queue[assigning a DLQ] to a queue
+* Only counts as failed when the message is not acknowledged within the acknowledgment timeout window
+
+[NOTE]
+====
+This queue-level *Delivery attempts before reroute* is distinct from the *Max Redelivery Count* in Anypoint MQ Connector's Redelivery policy. The connector's `maxRedeliveryCount` controls how many times the connector retries processing a message within your Mule flow, independent of the queue-level DLQ reroute mechanism. See xref:mule-runtime::redelivery-policy.adoc[Redelivery Policy] for more information.
+====
+
+== Message-Level Delivery: Message Lock TTL
+
+When you retrieve a message from an Anypoint MQ queue, the server immediately locks the message with a temporary lease called the *Message Lock TTL* (time-to-live). This lock makes the message invisible to other consumers while you process it.
+
+=== How It Works
+
+. When a consumer retrieves a message, Anypoint MQ assigns a lock with a default TTL of 120 seconds.
+. The consumer must acknowledge or negatively acknowledge (NACK) the message within this 120-second window.
+. If the consumer acknowledges the message, Anypoint MQ removes it from the queue.
+. If the consumer negatively acknowledges (NACK) or fails to respond within the window, the lock expires.
+. When the lock expires without acknowledgment, Anypoint MQ returns a `400 - Bad Request` error with "LockId expired" and makes the message available to other consumers.
+. A lock expiration counts as a **failed delivery attempt** toward the queue-level "Delivery attempts before reroute" counter.
+
+=== Configuration
+
+The *Message Lock TTL* (also called *Default Lock TTL* or *Message Lock Default TTL*):
+
+* Is configured as a queue or exchange setting during creation
+* Defaults to 120 seconds (2 minutes)
+* Can be overridden per API request using the `lockTtl` parameter
+* Is independent of the acknowledgment timeout
+
+[IMPORTANT]
+====
+For FIFO queues, MuleSoft recommends setting a smaller Message Lock TTL to prevent unacknowledged messages from blocking the delivery of other messages in the same message group. See xref:mq-queues.adoc#fifoqueues[FIFO Queues] for details.
+====
+
+== How the Mechanisms Interact
+
+The two mechanisms operate together to provide reliable message delivery:
+
+[source,diagram]
+----
+Message received by consumer
+        |
+        v
+Message locked for 120 seconds (Message Lock TTL)
+        |
+        +---> Consumer acknowledges
+        |     Message deleted (success)
+        |
+        +---> Consumer NACKs or timeout occurs
+        |     Lock expires
+        |     Message becomes visible to other consumers
+        |     Failed delivery attempt +1
+        |
+        +---> Failed delivery count reaches "Delivery attempts before reroute"
+              Message rerouted to DLQ
+----
+
+=== Example Scenario
+
+Consider a queue with the following configuration:
+
+* Delivery attempts before reroute: 5
+* Message Lock TTL: 120 seconds
+* Default Acknowledgment Timeout: 30 minutes
+
+When a message is processed:
+
+. Consumer 1 retrieves the message; it is locked for 120 seconds.
+. Consumer 1 encounters an error and does not acknowledge within 120 seconds.
+. The lock expires; Anypoint MQ returns "LockId expired" error (failed attempt 1).
+. The message becomes visible to Consumer 2.
+. Consumer 2 retrieves the message; it is locked for 120 seconds.
+. Consumer 2 also fails to process; the lock expires (failed attempt 2).
+. This continues until the failed attempt count reaches 5.
+. On the 5th lock expiration, Anypoint MQ reroutes the message to the DLQ.
+
+The acknowledgment timeout (30 minutes) is the outer boundary; if a message is retrieved but never acknowledged or NACKed within 30 minutes, it eventually becomes visible again, but this is a secondary safety net.
+
+== Common Issues and Troubleshooting
+
+=== Unexpected Message Redeliveries
+
+**Symptom**: Messages are being redelivered and processed multiple times.
+
+**Possible Causes**:
+* Message Lock TTL is too short for your processing time, causing lock expiration and false failures
+* Consumer is processing the message but failing to send acknowledgment within the lock window
+* Consumer crashes without sending ACK or NACK
+
+**Solutions**:
+* Increase the Message Lock TTL to allow sufficient processing time
+* Ensure your consumer acknowledges the message before the lock expires
+* Implement proper error handling and acknowledgment logic in your consumer
+
+=== LockId Expired Errors
+
+**Symptom**: Consumer receives "400 - Bad Request" error with "LockId expired" message.
+
+**Cause**: The consumer did not acknowledge or NACK the message within the Message Lock TTL (default 120 seconds).
+
+**Solutions**:
+* Increase the Message Lock TTL during queue creation or per request
+* Optimize consumer processing to complete within the lock window
+* Use asynchronous processing patterns to prevent lock timeouts
+* Ensure your application properly acknowledges messages after processing
+
+=== Messages Sent to DLQ Unexpectedly
+
+**Symptom**: Messages are being rerouted to the DLQ prematurely.
+
+**Possible Causes**:
+* Consumer is not acknowledging messages consistently
+* Message Lock TTL is too short, causing repeated lock expirations that increment the delivery attempt counter
+* "Delivery attempts before reroute" is set to a low value
+
+**Solutions**:
+* Verify that your consumer is properly acknowledging or NACKing all messages
+* Increase the Message Lock TTL to prevent spurious lock expirations
+* Review and adjust the "Delivery attempts before reroute" setting if appropriate
+* Check consumer logs for processing errors that prevent acknowledgment
+
+== Best Practices
+
+* **Set Message Lock TTL appropriately**: Choose a value that gives your consumer enough time to process and acknowledge the message without being so long that failed consumers block message delivery.
+* **Always acknowledge messages**: Ensure your consumer application sends an explicit acknowledgment (or NACK) for every message received.
+* **Monitor DLQ messages**: Regularly check your DLQ for messages and investigate why they were rerouted. This helps identify systemic processing issues.
+* **Use retry logic wisely**: Implement retry logic in your consumer application independently of the queue-level redelivery mechanism for more granular control.
+* **Test timeout scenarios**: Simulate message processing delays and lock expirations in your test environment to ensure your application handles them correctly.
+* **For FIFO queues, use smaller lock TTLs**: Prevent one message group from blocking others by keeping the Message Lock TTL reasonable.
+
+== See Also
+
+* xref:mq-queues.adoc[Configuring and Using Queues]
+* xref:mq-queues.adoc#dead-letter-queues[Dead Letter Queues]
+* xref:anypoint-mq-connector::anypoint-mq-ack.adoc[ACK and NACK Operations]
+* xref:mq-apis.adoc[Anypoint MQ APIs]
+* xref:mq-glossary.adoc[Glossary]
