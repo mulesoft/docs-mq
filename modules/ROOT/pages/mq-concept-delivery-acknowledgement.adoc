@@ -65,24 +65,7 @@ For FIFO queues, set a shorter Message Lock TTL so that unacknowledged messages 
 
 The two mechanisms work together to manage message delivery.
 
-[source,diagram]
-----
-Message received by consumer
-        |
-        v
-Message locked for 120 seconds (Message Lock TTL)
-        |
-        +---> Consumer acknowledges
-        |     Message deleted (success)
-        |
-        +---> Consumer NACKs or timeout occurs
-        |     Lock expires
-        |     Message becomes visible to other consumers
-        |     Failed delivery attempt +1
-        |
-        +---> Failed delivery count reaches Delivery attempts before reroute
-              Message rerouted to DLQ
-----
+image::mq-dlq-lock-ttl-interaction.png["Diagram describing the interaction between DLQ rerouting and Lock TTL"]
 
 === Lock Expiration and DLQ Rerouting Example
 
